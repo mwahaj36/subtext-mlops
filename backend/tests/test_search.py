@@ -207,3 +207,13 @@ def test_embedding_failure_is_not_replaced_with_zero_vector(monkeypatch):
     monkeypatch.setattr(search_runtime, "get_model", lambda: BrokenModel())
     with pytest.raises(RuntimeError, match="Search embedding unavailable"):
         search_runtime.embed("a story")
+
+
+def test_partial_movie_metadata_does_not_crash_contract_filtering():
+    from course_catalog import filter_rejection_reason
+
+    doc = {"title": "Untitled", "overview": None, "keywords": None, "release_year": None}
+    assert filter_rejection_reason(doc, constraints()) is None
+    assert filter_rejection_reason(doc, constraints(actors=["A Person"])) == "actor_mismatch"
+    assert filter_rejection_reason(doc, constraints(directors=["A Person"])) == "director_mismatch"
+    assert filter_rejection_reason(doc, constraints(language="ko")) == "language_mismatch"

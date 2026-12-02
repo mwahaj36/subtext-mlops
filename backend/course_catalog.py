@@ -481,35 +481,38 @@ def _tokenize(text: str) -> set[str]:
 
 
 def filter_rejection_reason(doc: dict[str, Any], filters: dict[str, Any]) -> str | None:
-    year = int(doc["release_year"])
+    year = int(doc.get("release_year") or 0)
     if filters["min_year"] is not None and year < int(filters["min_year"]):
         return "before_min_year"
     if filters["max_year"] is not None and year > int(filters["max_year"]):
         return "after_max_year"
-    if filters["language"] and doc["original_language"] != filters["language"]:
+    if filters["language"] and doc.get("original_language") != filters["language"]:
         return "language_mismatch"
-    if filters["min_vote"] is not None and float(doc["vote_average"]) < float(filters["min_vote"]):
+    if filters["min_vote"] is not None and float(doc.get("vote_average") or 0) < float(filters["min_vote"]):
         return "below_min_rating"
 
-    doc_genres = {g.lower() for g in doc.get("genres", [])}
+    doc_genres = {g.lower() for g in (doc.get("genres") or [])}
     if any(g.lower() in doc_genres for g in filters["excluded_genres"]):
         return "excluded_genre"
     if filters["genres"] and not any(g.lower() in doc_genres for g in filters["genres"]):
         return "required_genre_missing"
 
-    blob = " ".join([doc["title"], doc["overview"], " ".join(doc["keywords"])]).lower()
+    keywords = doc.get("keywords") or []
+    blob = " ".join([doc.get("title") or "", doc.get("overview") or "",
+                     keywords if isinstance(keywords, str) else " ".join(keywords)]).lower()
     for term in filters["excluded_terms"]:
         if term.lower() in blob and f"no {term.lower()}" not in blob:
             return "excluded_content"
 
     if filters["directors"]:
-        d_low = doc["director"].lower()
-        if not any(d.lower() in d_low or d_low in d.lower() for d in filters["directors"]):
+        d_low = (doc.get("director") or "").lower()
+        if not d_low or not any(d.lower() == d_low for d in filters["directors"]):
             return "director_mismatch"
 
     if filters["actors"]:
-        cast_low = [c.lower() for c in doc["cast_names"]]
-        if not any(any(a.lower() in c or c in a.lower() for c in cast_low) for a in filters["actors"]):
+        cast = doc.get("cast_names") or []
+        cast_low = [c.strip().lower() for c in (cast.split(",") if isinstance(cast, str) else cast)]
+        if not any(any(a.lower() == c for c in cast_low) for a in filters["actors"]):
             return "actor_mismatch"
     return None
 
