@@ -13,6 +13,7 @@ def get_model():
     if _model is None:
         from sentence_transformers import SentenceTransformer
         _model = SentenceTransformer(MODEL_ID, trust_remote_code=True)
+        _model.max_seq_length = 256
     return _model
 
 def nlp(text):
