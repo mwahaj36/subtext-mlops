@@ -473,6 +473,11 @@ class QueryUnderstandingService:
         small_broad = sorted({self.fine_to_broad[lbl] for lbl in small_fine})
         small_compound = len(small_broad) >= self.compound_min
         extraction = extract_constraints(cleaned_query, self.taxonomy, people_set=self.people_set, title_map=self.title_map)
+        # A family in the plot is not a request for family-friendly viewing.
+        if "Family" in extraction["genres"] and re.search(r"\b(?:a|the|his|her|their)\s+family\b", cleaned_query, re.I):
+            if not re.search(r"\bfamily(?:[- ]friendly|\s+(?:movies?|films?|comed(?:y|ies)|adventures?))\b", cleaned_query, re.I):
+                extraction["genres"].remove("Family")
+
 
         escalate, esc_reason = self._should_escalate(probs_row, raw_above_count, small_fine, small_compound, extraction, cleaned_query)
         if allow_llm_fallback and escalate:
