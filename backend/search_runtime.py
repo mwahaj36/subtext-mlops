@@ -12,7 +12,12 @@ def get_model():
     global _model
     if _model is None:
         from sentence_transformers import SentenceTransformer
-        _model = SentenceTransformer(MODEL_ID, trust_remote_code=True)
+        # ALiBi bias is sized from max_position_embeddings (8192 -> 3.2 GB alloc); shrink for small hosts
+        _model = SentenceTransformer(
+            MODEL_ID,
+            trust_remote_code=True,
+            config_kwargs={"max_position_embeddings": 512},
+        )
         _model.max_seq_length = 256
     return _model
 
