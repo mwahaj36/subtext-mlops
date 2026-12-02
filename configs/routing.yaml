@@ -1,4 +1,4 @@
-version: "1.0.0"
+version: "1.0.1"
 
 routes:
   similarity_anchor:
@@ -35,7 +35,7 @@ llm_fallback:
   enabled_in_d1: false
   enabled: true
   description: "Selective LLM escalation thresholds tuned on validation during serving integration."
-  prompt_version: "1.0.0"
+  prompt_version: "1.0.1"
   timeout_seconds: 3.5
   max_retries: 1
   max_tokens: 256

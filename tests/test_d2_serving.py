@@ -75,6 +75,48 @@ def test_health_ready_and_version_endpoints(client: TestClient) -> None:
         assert field in v_body
 
 
+def test_astra_search_receives_contract_and_exposes_trace(client, monkeypatch):
+    monkeypatch.setattr(main.search_runtime, "collection", object())
+    calls = []
+
+    def fake_search(query, **kwargs):
+        calls.append(kwargs)
+        if kwargs["trace"] is not None:
+            kwargs["trace"].update(stages=[{"name": "Candidates", "input": None, "output": 2}])
+        return []
+
+    monkeypatch.setattr(main, "search", fake_search)
+    response = client.get("/search", params={"q": "Korean thriller", "include_diagnostics": True})
+    assert response.status_code == 200
+    assert calls[-1]["applied_filters"]["language"] == "ko"
+    assert calls[-1]["language"] == "ko"
+    assert calls[-1]["prediction"] is not None
+    assert response.json()["search_trace"]["stages"][0]["output"] == 2
+    response = client.get("/search", params={"q": "Korean thriller", "retrieval_mode": "dense_only"})
+    assert response.status_code == 200
+    assert calls[-1]["prediction"] is None
+    assert calls[-1]["language"] is None
+
+
+def test_unresolved_genre_escalates_even_with_confident_labels(loaded_service):
+    probabilities = __import__("numpy").ones(len(loaded_service.label_order))
+    escalate, reason = loaded_service._should_escalate(
+        probabilities, 2, ["attribute_genre", "thematic_plot"], True,
+        {"genres": [], "excluded_genres": []}, "a doll threatens its owners",
+    )
+    assert escalate and reason == "unresolved_genre"
+
+
+def test_astra_failure_returns_503_instead_of_empty_success(client, monkeypatch):
+    monkeypatch.setattr(main.search_runtime, "collection", object())
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("unavailable")
+
+    monkeypatch.setattr(main, "search", broken)
+    assert client.get("/search", params={"q": "thriller"}).status_code == 503
+
+
 def test_predict_contract_and_input_validation(client: TestClient) -> None:
     validator = _load_contract_validator()
     resp = client.post(

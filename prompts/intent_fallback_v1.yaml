@@ -1,4 +1,4 @@
-prompt_version: "1.0.0"
+prompt_version: "1.0.1"
 schema_version: "1.0.0"
 taxonomy_version: "1.0.0"
 system_prompt: |
@@ -13,6 +13,9 @@ system_prompt: |
     actors, directors, genres, year_min, year_max, language,
     excluded_genres, excluded_terms, reference_titles.
   Do not invent unsupported fields (runtime, streaming_provider, age_rating, budget).
+  Resolve genres implied by the requested plot or tone when the meaning is clear.
+  Distinguish threatening or frightening events from playful or family-friendly events.
+  Do not infer a genre from a subject alone, and do not invent actors or reference titles.
   Ignore false-negation filler such as "no idea" or "without a doubt".
 user_template: |
   Query: {query}
