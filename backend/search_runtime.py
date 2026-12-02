@@ -30,13 +30,13 @@ def nlp(text):
 
 def embed(text: str):
     try:
-        model = get_model()
-        input_text = text[:8000]
-        vec = model.encode(input_text)
-        return np.array(vec)
-    except Exception as e:
-        print(f"❌ Local Inference failed: {e}")
-        return np.zeros(768)
+        vec = np.asarray(get_model().encode(text[:8000]), dtype=float)
+        if vec.shape != (768,) or not np.isfinite(vec).all() or np.linalg.norm(vec) < 1e-9:
+            raise ValueError("Invalid search embedding")
+        return vec
+    except Exception as exc:
+        raise RuntimeError("Search embedding unavailable") from exc
+
 
 load_dotenv()
 ASTRA_TOKEN = os.getenv("ASTRA_DB_APPLICATION_TOKEN")

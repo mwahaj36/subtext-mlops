@@ -480,41 +480,45 @@ def _tokenize(text: str) -> set[str]:
     return {t for t in re.findall(r"[a-z0-9\-']+", text.lower()) if len(t) >= 2}
 
 
-def _passes_filters(doc: dict[str, Any], filters: dict[str, Any]) -> bool:
+def filter_rejection_reason(doc: dict[str, Any], filters: dict[str, Any]) -> str | None:
     year = int(doc["release_year"])
     if filters["min_year"] is not None and year < int(filters["min_year"]):
-        return False
+        return "before_min_year"
     if filters["max_year"] is not None and year > int(filters["max_year"]):
-        return False
+        return "after_max_year"
     if filters["language"] and doc["original_language"] != filters["language"]:
-        return False
+        return "language_mismatch"
     if filters["min_vote"] is not None and float(doc["vote_average"]) < float(filters["min_vote"]):
-        return False
+        return "below_min_rating"
 
     doc_genres = {g.lower() for g in doc.get("genres", [])}
     if any(g.lower() in doc_genres for g in filters["excluded_genres"]):
-        return False
+        return "excluded_genre"
     if filters["genres"] and not any(g.lower() in doc_genres for g in filters["genres"]):
-        return False
+        return "required_genre_missing"
 
     blob = " ".join([doc["title"], doc["overview"], " ".join(doc["keywords"])]).lower()
     for term in filters["excluded_terms"]:
         if term.lower() in blob and f"no {term.lower()}" not in blob:
-            return False
+            return "excluded_content"
 
     if filters["directors"]:
         d_low = doc["director"].lower()
         if not any(d.lower() in d_low or d_low in d.lower() for d in filters["directors"]):
-            return False
+            return "director_mismatch"
 
     if filters["actors"]:
         cast_low = [c.lower() for c in doc["cast_names"]]
         if not any(any(a.lower() in c or c in a.lower() for c in cast_low) for a in filters["actors"]):
-            return False
-    return True
+            return "actor_mismatch"
+    return None
 
 
-def _build_applied_filters(
+def _passes_filters(doc: dict[str, Any], filters: dict[str, Any]) -> bool:
+    return filter_rejection_reason(doc, filters) is None
+
+
+def build_applied_filters(
     prediction: dict[str, Any] | None,
     *,
     min_year: int | None,
@@ -553,7 +557,7 @@ def search_course_catalog(
     retrieval_mode: str = "auto",
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Retrieve and rank offline catalog films via versioned route execution or baseline modes."""
-    applied = _build_applied_filters(
+    applied = build_applied_filters(
         prediction,
         min_year=min_year,
         max_year=max_year,

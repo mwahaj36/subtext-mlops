@@ -274,6 +274,9 @@ class QueryUnderstandingService:
         if policy.get("escalate_on_empty_predictions", True) and raw_above_count == 0:
             return True, "empty_thresholded_predictions"
 
+        if "attribute_genre" in fine_preds and not extraction.get("genres") and not extraction.get("excluded_genres"):
+            return True, "unresolved_genre"
+
         max_margin = float(policy.get("max_confidence_margin_for_escalation", 0.15))
         margins = [abs(float(probs_row[j]) - float(self.thresholds.get(lbl, 0.5))) for j, lbl in enumerate(self.label_order)]
         min_margin = min(margins) if margins else 0.0

@@ -21,9 +21,10 @@ import { useSync } from "@/components/SyncProvider";
 import { useRouter } from "next/navigation";
 import { API_URL } from "@/config";
 import QueryDiagnosticsPanel from "@/components/QueryDiagnosticsPanel";
+import SearchTrace from "@/components/SearchTrace";
 
 // --- MovieCard Component with Living Poster Effect ---
-const MovieCard = ({ movie, index, onGenreClick }) => {
+const MovieCard = ({ movie, index, onGenreClick, onSelect }) => {
   const [isHovered, setIsHovered] = useState(false);
   const [variants, setVariants] = useState([]);
   const [currentIndex, setCurrentIndex] = useState(0);
@@ -81,9 +82,14 @@ const MovieCard = ({ movie, index, onGenreClick }) => {
       whileHover={{ y: -4, scale: 1.05 }}
       onMouseEnter={handleMouseEnter}
       onMouseLeave={() => setIsHovered(false)}
-      onClick={() =>
-        window.open(`https://www.themoviedb.org/movie/${movie.id}`, "_blank")
-      }
+      onClick={() => onSelect(movie)}
+      role="button"
+      tabIndex={0}
+      aria-label={`Explain search result: ${movie.title}`}
+      onKeyDown={(event) => {
+        if (event.target !== event.currentTarget) return;
+        if (event.key === "Enter" || event.key === " ") { event.preventDefault(); onSelect(movie); }
+      }}
       className="group cursor-pointer"
     >
       <div className="relative aspect-[2/3] rounded-none overflow-hidden border border-white/10 bg-black/40 transition-all duration-500 group-hover:shadow-[0_0_30px_rgba(255,255,255,0.15)] group-hover:border-white/30">
@@ -202,6 +208,8 @@ export default function SearchPage() {
   const [tasteEnabled, setTasteEnabled] = useState(false);
 
   // Query Understanding Diagnostics State
+  const [traceMovie, setTraceMovie] = useState(null);
+  const [searchTrace, setSearchTrace] = useState(null);
   const [diagnostics, setDiagnostics] = useState(null);
   const [appliedFilters, setAppliedFilters] = useState(null);
   const [unsupportedNotices, setUnsupportedNotices] = useState([]);
@@ -299,6 +307,8 @@ export default function SearchPage() {
     setIsDNASearch(false);
     setMovies([]);
     setDiagnostics(null);
+    setSearchTrace(null);
+    setTraceMovie(null);
     setAppliedFilters(null);
     setUnsupportedNotices([]);
     setSearchError("");
@@ -400,6 +410,7 @@ export default function SearchPage() {
 
       const rawData = await response.json();
       const movieList = Array.isArray(rawData) ? rawData : rawData?.results || [];
+      setSearchTrace(rawData?.search_trace || null);
       setDiagnostics(Array.isArray(rawData) ? null : rawData?.query_understanding || null);
       setAppliedFilters(Array.isArray(rawData) ? null : rawData?.applied_filters || null);
       setUnsupportedNotices(Array.isArray(rawData) ? [] : rawData?.unsupported_notices || []);
@@ -889,12 +900,14 @@ export default function SearchPage() {
             <MovieCard
               key={movie.id}
               movie={movie}
+              onSelect={setTraceMovie}
               index={index}
               onGenreClick={handleGenreClick}
             />
           ))}
         </motion.div>
       )}
+      <SearchTrace movie={traceMovie} trace={searchTrace} diagnostics={diagnostics} filters={appliedFilters} onClose={() => setTraceMovie(null)} />
     </main>
   );
 }

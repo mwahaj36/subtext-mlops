@@ -2,6 +2,8 @@
 import re
 import time
 import math
+from collections import Counter
+from course_catalog import _passes_filters, filter_rejection_reason
 import concepts
 from search_projection import make_centered_similarity as make_centered_similarity
 import numpy as np
@@ -200,7 +202,23 @@ def search(
     exclude_ids: list = None,
     user_top_genres: list = None,
     user_id: str = None,
+    prediction: dict = None,
+    applied_filters: dict = None,
+    retrieval_mode: str = "static_hybrid",
+    trace: dict = None,
 ):
+    applied_filters = applied_filters or {}
+    route = (prediction or {}).get("selected_route", "hybrid_concept")
+    contract = applied_filters if prediction is not None else None
+    if trace is not None:
+        trace.update(mode=retrieval_mode, route=route if prediction else retrieval_mode,
+                     stages=[], database_filters=None)
+
+    def stage(name, before, after, reasons=None):
+        if trace is not None:
+            trace["stages"].append({"name": name, "input": before, "output": after,
+                                    "reasons": reasons or {}})
+
     # Handle "For You" mode — empty query with taste vector
     is_for_you = False
     if not query.strip() and taste_vector is not None:
@@ -210,8 +228,45 @@ def search(
     
     q_low = query.lower()
 
+    if retrieval_mode == "dense_only" or (prediction and route == "dense_semantic"):
+        vector = embed(query)
+        filters = []
+        if min_year is not None:
+            filters.append({"release_year": {"$gte": min_year}})
+        if max_year is not None:
+            filters.append({"release_year": {"$lte": max_year}})
+        if language:
+            filters.append({"original_language": language})
+        if min_vote is not None:
+            filters.append({"vote_average": {"$gte": min_vote}})
+        db_filter = {"$and": filters} if filters else {}
+        if trace is not None:
+            trace["database_filters"] = db_filter
+        try:
+            docs = list(collection.find(filter=db_filter, sort={"$vector": vector.tolist()},
+                                        limit=150, projection={"title": 1, "release_year": 1, "genres": 1, "vote_average": 1, "poster_path": 1, "$vector": 1}))
+        except Exception as exc:
+            raise RuntimeError("Movie retrieval unavailable") from exc
+        stage("Dense ANN candidates returned", None, len(docs))
+        results = []
+        for doc in docs:
+            doc_id = str(doc["_id"])
+            if doc_id in (exclude_ids or []) or (watchlist_ids is not None and doc_id not in watchlist_ids):
+                continue
+            score = cosine_similarity(vector, doc.get("$vector", []))
+            results.append({"id": doc_id, "title": doc["title"], "year": doc.get("release_year"),
+                            "score": round(score, 4), "ranking_score": round(score, 4),
+                            "reason": "Raw query-to-movie cosine similarity, without intent rules.",
+                            "mode": "DENSE_ONLY" if retrieval_mode == "dense_only" else "DENSE_SEMANTIC", "genres": doc.get("genres", []),
+                            "vote": doc.get("vote_average", 0), "poster_path": doc.get("poster_path"),
+                            **({"breakdown": {"dense_cosine": round(score, 4)}} if debug else {})})
+        stage("Personal history and watchlist", len(docs), len(results))
+        results.sort(key=lambda r: r["score"], reverse=True)
+        stage("Top-k selection", len(results), len(results[:k]))
+        return results[:k]
+
     # --- AUTO-FILTER PARSING ---
-    if not min_year and not max_year:
+    if contract is None and not min_year and not max_year:
         decade_match = re.search(r'\b(19|20)?(\d0)s\b', q_low)
         if decade_match:
             century = decade_match.group(1) or "19"
@@ -225,7 +280,7 @@ def search(
             max_year = 1980
             print("📅 [AUTO-FILTER] Detected 'old' intent: max_year=1980")
 
-    if not language:
+    if contract is None and not language:
         lang_map = {
             "hindi": "hi", "korean": "ko", "japanese": "ja",
             "french": "fr", "spanish": "es", "german": "de",
@@ -255,12 +310,13 @@ def search(
     # -------------------------------------------------------------------------
     # 1. INTENT RESOLUTION
     # -------------------------------------------------------------------------
-    entities = resolve_entities(query)
+    entities = (contract.get("actors", []) + contract.get("directors", [])
+                if contract is not None else resolve_entities(query))
     mode = classify_entity_intent(query, entities)
     illness_intent = detect_illness_intent(query)
 
     proj = {
-        "title": 1, "overview": 1, "genres": 1, "vote_average": 1,
+        "title": 1, "overview": 1, "original_language": 1, "genres": 1, "vote_average": 1,
         "vote_count": 1, "release_year": 1, "poster_path": 1,
         "keywords": 1, "tagline": 1, "cast_names": 1, "director": 1,
         "popularity": 1, "$vector": 1
@@ -302,7 +358,10 @@ def search(
     is_broad_genre = any(genre == q_low.replace("movies", "").replace("films", "").replace("movie", "").replace("film", "").strip() 
                          for genre in CORE_GENRES)
 
-    if not reference_title and not is_broad_genre:
+    if contract is not None:
+        reference_title = next(iter(contract.get("reference_titles", [])), None)
+        mode = "SIBLING_DISCOVERY" if reference_title else classify_entity_intent(query, entities)
+    if not reference_title and not is_broad_genre and contract is None:
         auto_ref = find_movie_by_title(query)
         if auto_ref:
             reference_title = auto_ref["title"]
@@ -322,6 +381,14 @@ def search(
         if excluded_terms or excluded_genres:
             print(f"🚫 [EXCLUDE] terms={excluded_terms} genres={excluded_genres} "
                   f"| embedding: {cleaned_query!r}")
+            embedding_query = expand_query_for_embedding(cleaned_query)
+
+    if contract is not None:
+        excluded_terms = contract.get("excluded_terms", [])
+        excluded_genres = contract.get("excluded_genres", [])
+        genres = contract.get("genres", [])
+        if not reference_title:
+            _, _, cleaned_query = parse_exclusions(query)
             embedding_query = expand_query_for_embedding(cleaned_query)
 
     if reference_title and len(reference_title) >= 2:
@@ -398,7 +465,7 @@ def search(
     # Which TMDB keywords is this query actually about? One matmul against the
     # keyword vocabulary; drives both retrieval (pool E) and scoring.
     # -------------------------------------------------------------------------
-    cindex = concepts.get_index()
+    cindex = concepts.get_index() if route != "dense_semantic" else None
     concept_sims = None      # GLOBAL: query -> vocabulary similarities
     anchor_concepts = None   # SIBLING: anchor keyword set -> candidate keywords
     query_concepts = []
@@ -439,8 +506,17 @@ def search(
         filters.append({"original_language": language})
     if min_vote:
         filters.append({"vote_average": {"$gte": min_vote}})
+    if genres:
+        filters.append({"genres": {"$in": genres}})
+    if exclude_genres:
+        filters.append({"genres": {"$nin": exclude_genres}})
+    if contract is not None:
+        for actor in contract.get("actors", []):
+            filters.append({"cast_names": {"$in": [actor]}})
+        for director in contract.get("directors", []):
+            filters.append({"director": director})
 
-    if mode == "PERSON_STRICT" and entities and not similarity_waiver:
+    if contract is None and mode == "PERSON_STRICT" and entities and not similarity_waiver:
         p = entities[0]
         filters.append({
             "$or": [
@@ -450,6 +526,8 @@ def search(
         })
 
     search_filter = {"$and": filters} if filters else {}
+    if trace is not None:
+        trace["database_filters"] = search_filter
 
     # -------------------------------------------------------------------------
     # 4. HYBRID RETRIEVAL
@@ -484,6 +562,7 @@ def search(
                 limit=150, 
                 projection=proj
             ))
+            stage("Dense ANN candidates returned", None, len(pool_a))
 
             pool_b = []
             if mode == "SIBLING_DISCOVERY" and ref_doc:
@@ -536,10 +615,13 @@ def search(
 
             candidate_map = {doc["_id"]: doc
                              for doc in pool_a + pool_b + pool_c + pool_d + pool_e}
+            stage("Merge retrieval pools", sum(map(len, [pool_a, pool_b, pool_c, pool_d, pool_e])),
+                  len(candidate_map), {"anchor_quality": len(pool_b), "anchor_keywords": len(pool_c),
+                                       "director": len(pool_d), "query_concepts": len(pool_e)})
 
         except Exception as e:
             print(f"❌ Database Retrieval Error: {e}")
-            return []
+            raise RuntimeError("Movie retrieval unavailable") from e
 
     s_norm = np.linalg.norm(search_vec)
 
@@ -578,7 +660,7 @@ def search(
         # give it the pool average so it rides on its dense score alone.
         fill = float(np.mean(known)) if known else 0.0
         concept_scores = [fill if x is None else x for x in raw]
-        dyn_concept_weight = compute_dynamic_concept_weight(query, mode)
+        dyn_concept_weight = (0.55 if route == "hybrid_concept" else 0.05 if entities else 0.35) if prediction else compute_dynamic_concept_weight(query, mode)
         z = (concepts.zscore(concept_scores) * dyn_concept_weight
              + concepts.zscore(dense_sims) * (1.0 - dyn_concept_weight))
     else:
@@ -626,20 +708,29 @@ def search(
     # Pre-calculate exclusion sets for O(1) lookup
     watchlist_set = set(watchlist_ids) if watchlist_ids is not None else None
     exclude_set = set(exclude_ids) if exclude_ids is not None else set()
+    removals = Counter()
 
     def apply_filters(apply_content_exclusion=True):
         out, seen, dropped = [], set(), 0
         for doc in candidates:
             doc_id = str(doc["_id"])
             if doc_id in seen:
+                removals["duplicate_id"] += 1
                 continue
 
             # 1. Exclusion filter (Watched movies)
             if doc_id in exclude_set:
+                removals["watched_or_excluded"] += 1
                 continue
 
             # 2. Inclusion filter (Watchlist only)
             if watchlist_set is not None and doc_id not in watchlist_set:
+                removals["outside_watchlist"] += 1
+                continue
+
+            failure = filter_rejection_reason(doc, contract) if contract is not None else None
+            if failure:
+                removals[failure] += 1
                 continue
 
             # 3. Content exclusion ("without aliens") — drop films that carry
@@ -647,6 +738,7 @@ def search(
             if apply_content_exclusion and excluded_terms and \
                     any(doc_mentions_term(t, doc) for t in excluded_terms):
                 dropped += 1
+                removals["excluded_content"] += 1
                 continue
 
             seen.add(doc_id)
@@ -664,28 +756,33 @@ def search(
 
     # An over-eager exclusion is worse than none: if the negation parse
     # misfired and gutted the pool, rank without it rather than return nothing.
-    if excluded_terms and len(filtered_candidates) < min(k, 5):
+    if contract is None and excluded_terms and len(filtered_candidates) < min(k, 5):
         print(f"⚠️ [EXCLUDE] only {len(filtered_candidates)} candidates survived "
               f"{excluded_terms} — ignoring the content exclusion for this query.")
         filtered_candidates, _ = apply_filters(apply_content_exclusion=False)
 
+    stage("Candidate filters", len(candidates), len(filtered_candidates), dict(removals))
     candidates = filtered_candidates
 
     # -------------------------------------------------------------------------
     # 5. SCORING
     # -------------------------------------------------------------------------
     scored_results = []
+    scoring_drops = Counter()
     anchor_rating = ref_doc.get("vote_average", 7.0) if (mode == "SIBLING_DISCOVERY" and ref_doc) else 7.0
 
     for doc in candidates:
         if anchor_id and doc.get("_id") == anchor_id:
+            scoring_drops["anchor_scored_separately"] += 1
             continue
 
         doc_v = doc.get("$vector")
         if doc_v is None:
+            scoring_drops["missing_vector"] += 1
             continue
 
         if illness_intent and not illness_matches_doc(illness_intent, doc):
+            scoring_drops["illness_not_supported_by_metadata"] += 1
             continue
 
         rel = relevance.get(str(doc["_id"]), {})
@@ -748,8 +845,11 @@ def search(
             if debug:
                 result["breakdown"] = breakdown
             scored_results.append(result)
+        else:
+            scoring_drops["below_relevance_threshold"] += 1
 
     scored_results.sort(key=lambda x: x["score"], reverse=True)
+    stage("Relevance and scoring guards", len(candidates), len(scored_results), dict(scoring_drops))
 
     # -------------------------------------------------------------------------
     # 6. DEDUP + FRANCHISE CAP + GENRE DIVERSITY
@@ -770,6 +870,7 @@ def search(
     seen = set()
     franchise_counts = {}
     title_counts = {}
+    selection_drops = Counter()
 
     for r in scored_results:
         base = get_base_title(r["title"])
@@ -779,6 +880,7 @@ def search(
         # Dragon" 2010 and 2025) read as a duplicate bug to a user even though
         # they're different records, so allow only one per exact title.
         if title_counts.get(r["title"], 0) >= 1:
+            selection_drops["duplicate_title"] += 1
             continue
 
         if movie_key not in seen and franchise_counts.get(base, 0) < 2:
@@ -787,8 +889,11 @@ def search(
             franchise_counts[base] = franchise_counts.get(base, 0) + 1
             title_counts[r["title"]] = title_counts.get(r["title"], 0) + 1
             repetition_log[r["title"]] = repetition_log.get(r["title"], 0) + 1
+        else:
+            selection_drops["duplicate_or_franchise_cap"] += 1
 
         if len(final_output) >= k:
+            selection_drops["outside_top_k"] = len(scored_results) - len(final_output) - sum(selection_drops.values())
             break
 
     # -------------------------------------------------------------------------
@@ -809,6 +914,8 @@ def search(
         if language and ol != language:
             passes = False
 
+        if contract is not None and not _passes_filters(ref_doc, contract):
+            passes = False
         if passes:
             anchor_result = {
                 "id": str(ref_doc.get("_id")),
@@ -827,6 +934,7 @@ def search(
             final_output = [r for r in final_output if r["id"] != str(ref_doc.get("_id"))]
             final_output = [anchor_result] + final_output[:k - 1]
 
+    stage("Deduplicate, franchise cap and top-k", len(scored_results), len(final_output), dict(selection_drops))
     latency = int((time.time() - start_time) * 1000)
     print(
         f"[{mode}] '{query}' | "

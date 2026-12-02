@@ -11,7 +11,7 @@ import os
 import time
 import auth
 
-from course_catalog import search_course_catalog
+from course_catalog import search_course_catalog, build_applied_filters
 from metrics import metrics_registry
 from query_understanding import QueryUnderstandingService, detect_unsupported_constraints
 from search import search
@@ -219,7 +219,7 @@ async def get_movies(
     max_year: Optional[int] = None,
     language: Optional[str] = None,
     min_vote: Optional[float] = None,
-    k: int = 10,
+    k: int = Query(10, ge=1, le=100),
     taste_blend: Optional[float] = None,
     watchlist_only: Optional[bool] = False,
     show_seen: bool = False,
@@ -274,12 +274,13 @@ async def get_movies(
     model_t0 = time.perf_counter()
     if q.strip():
         if qu_service.ready:
-            prediction = qu_service.predict(q)
+            prediction = qu_service.predict(q, allow_llm_fallback=retrieval_mode == "auto")
         elif retrieval_mode == "auto" or include_diagnostics:
             metrics_registry.record_request("/search", 503, (time.perf_counter() - _t0) * 1000.0)
             raise HTTPException(status_code=503, detail={"status": "not_ready", "reason": qu_service.load_error})
     model_ms = (time.perf_counter() - model_t0) * 1000.0
 
+    search_trace = {} if include_diagnostics else None
     ret_t0 = time.perf_counter()
     if search_runtime.collection is None:
         results, applied_filters = search_course_catalog(
@@ -293,26 +294,25 @@ async def get_movies(
             retrieval_mode=retrieval_mode,
         )
     else:
-        results = search(
-            q,
-            k=k,
-            min_year=min_year,
-            max_year=max_year,
-            language=language,
-            min_vote=min_vote,
-            taste_vector=taste_vector,
-            taste_blend=1.0 if not q.strip() and taste_vector is not None else taste_blend,
-            watchlist_ids=watchlist_ids,
-            exclude_ids=exclude_ids,
-            user_top_genres=user_top_genres,
-            user_id=user_id,
+        applied_filters = build_applied_filters(
+            prediction, min_year=min_year, max_year=max_year, language=language,
+            min_vote=min_vote, retrieval_mode=retrieval_mode,
         )
-        applied_filters = {
-            "min_year": min_year,
-            "max_year": max_year,
-            "language": language,
-            "min_vote": min_vote,
-        }
+        try:
+            results = search(
+                q, k=k, min_year=applied_filters["min_year"], max_year=applied_filters["max_year"],
+                language=applied_filters["language"], min_vote=min_vote,
+                taste_vector=taste_vector,
+                taste_blend=1.0 if not q.strip() and taste_vector is not None else taste_blend,
+                watchlist_ids=watchlist_ids, exclude_ids=exclude_ids,
+                user_top_genres=user_top_genres, user_id=user_id,
+                prediction=prediction if retrieval_mode == "auto" else None,
+                applied_filters=applied_filters, retrieval_mode=retrieval_mode,
+                debug=include_diagnostics, trace=search_trace,
+            )
+        except RuntimeError:
+            metrics_registry.record_request("/search", 503, (time.perf_counter() - _t0) * 1000.0)
+            raise HTTPException(status_code=503, detail="Search is temporarily unavailable. Please retry.")
     ret_ms = (time.perf_counter() - ret_t0) * 1000.0
     total_ms = (time.perf_counter() - _t0) * 1000.0
     metrics_registry.record_request("/search", 200, total_ms)
@@ -335,6 +335,7 @@ async def get_movies(
         return {
             "results": results,
             "query_understanding": prediction,
+            "search_trace": search_trace,
             "applied_filters": applied_filters,
             "retrieval_mode": retrieval_mode,
             "unsupported_notices": unsupported_notices,

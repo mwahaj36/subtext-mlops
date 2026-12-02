@@ -159,3 +159,51 @@ def test_intent_gate_uses_query_type(engine):
     assert search.compute_dynamic_concept_weight("starring someone", "GLOBAL") == 0.05
     assert search.compute_dynamic_concept_weight("rainy neon", "GLOBAL") == 0.55
     assert search.compute_dynamic_concept_weight("obsession", "GLOBAL") == 0.35
+
+
+def constraints(**updates):
+    return dict(genres=[], excluded_genres=[], excluded_terms=[], actors=[], directors=[],
+                reference_titles=[], min_year=None, max_year=None, language=None, min_vote=None) | updates
+
+
+def test_auto_applies_resolved_genre_and_records_candidate_counts(engine):
+    run = engine([movie(1, "Toy adventure", genres=["Family"]),
+                  movie(2, "Possessed doll", genres=["Horror"])])
+    trace = {}
+    results = run("a doll threatens its owners", prediction={"selected_route": "structured_filter"},
+                  applied_filters=constraints(genres=["Horror"]), trace=trace, debug=True)
+    assert [r["id"] for r in results] == ["2"]
+    filtering = next(s for s in trace["stages"] if s["name"] == "Candidate filters")
+    assert filtering == {"name": "Candidate filters", "input": 2, "output": 1,
+                         "reasons": {"required_genre_missing": 1}}
+    assert {"genres": {"$in": ["Horror"]}} in trace["database_filters"]["$and"]
+    assert "breakdown" in results[0]
+
+
+def test_dense_baseline_ignores_model_constraints_and_heuristics(engine, monkeypatch):
+    run = engine([movie(1, "Toy adventure", genres=["Family"]),
+                  movie(2, "Possessed doll", np.eye(1, 768, k=1)[0], genres=["Horror"])])
+    monkeypatch.setattr(search, "resolve_entities", lambda q: pytest.fail("Baseline parsed entities"))
+    results = run("a doll threatens its owners", retrieval_mode="dense_only",
+                  applied_filters=constraints(genres=["Horror"]))
+    assert [r["id"] for r in results] == ["1", "2"]
+
+
+def test_contract_exclusion_never_relaxes_to_fill_top_k(engine):
+    run = engine([movie(1, "First", overview="A story involving gore"),
+                  movie(2, "Second", overview="A quiet story")])
+    results = run("a story without gore", k=10, prediction={"selected_route": "structured_filter"},
+                  applied_filters=constraints(excluded_terms=["gore"]))
+    assert [r["id"] for r in results] == ["2"]
+
+
+def test_embedding_failure_is_not_replaced_with_zero_vector(monkeypatch):
+    import search_runtime
+
+    class BrokenModel:
+        def encode(self, text):
+            return np.zeros(768)
+
+    monkeypatch.setattr(search_runtime, "get_model", lambda: BrokenModel())
+    with pytest.raises(RuntimeError, match="Search embedding unavailable"):
+        search_runtime.embed("a story")
