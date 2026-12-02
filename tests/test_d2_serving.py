@@ -356,3 +356,14 @@ def test_search_with_diagnostics_unsupported_constraints_and_retrieval_modes(
         assert len(r_mode.json()["results"]) >= 1
 
     assert client.get("/search?q=   ").status_code == 422
+
+
+@pytest.mark.parametrize(("query", "expected_family"), [
+    ("a possessed doll hunts a family", False),
+    ("a story about a mother and her family", False),
+    ("a family movie about a friendly toy", True),
+    ("a family-friendly adventure", True),
+])
+def test_family_plot_subject_is_not_a_viewing_genre(loaded_service, query, expected_family):
+    prediction = loaded_service.predict(query, allow_llm_fallback=False)
+    assert ("Family" in prediction["extraction"]["genres"]) == expected_family
