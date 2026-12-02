@@ -14,7 +14,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 WORKDIR /app
 
 COPY requirements-serve.txt .
-RUN pip install --no-cache-dir -r requirements-serve.txt
+RUN pip install --no-cache-dir -r requirements-serve.txt \
+    && python -m spacy download en_core_web_sm
 
 COPY backend ./backend
 COPY ml/__init__.py ml/extract.py ml/evaluate.py ml/validate.py ./ml/
