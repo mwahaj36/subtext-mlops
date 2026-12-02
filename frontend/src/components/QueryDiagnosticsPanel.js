@@ -17,7 +17,7 @@ const MODES = [
 ];
 
 function collectConstraints(diagnostics, appliedFilters) {
-  const ext = diagnostics?.extraction || {};
+  const ext = appliedFilters ? {} : diagnostics?.extraction || {};
   const filters = appliedFilters || {};
   const items = [];
   const pushList = (label, vals, prefix = "") => {
@@ -91,7 +91,7 @@ export default function QueryDiagnosticsPanel({
                 </span>
                 <span className="inline-flex items-center gap-1.5 px-2.5 py-1 border border-white/15 bg-white/5 text-gray-200">
                   <GitBranch size={12} />
-                  Route: {diagnostics.selected_route}
+                  Route: {retrievalMode === "auto" ? diagnostics.selected_route : retrievalMode}
                 </span>
                 <span className={`inline-flex items-center gap-1.5 px-2.5 py-1 border ${statusStyle}`}>
                   <Sparkles size={12} />
@@ -151,7 +151,7 @@ export default function QueryDiagnosticsPanel({
 
               <div className="space-y-1.5">
                 <div className="text-[9px] uppercase tracking-widest text-gray-400 font-black">
-                  Extracted & Applied Constraints (policy v{diagnostics.route_policy_version})
+                  Applied Constraints (policy v{diagnostics.route_policy_version})
                 </div>
                 {constraints.length > 0 ? (
                   <div className="flex flex-wrap gap-1.5">

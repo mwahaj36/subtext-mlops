@@ -63,6 +63,8 @@ export default function SearchTrace({ movie, trace, diagnostics, filters, onClos
         <p className="text-sm text-gray-200 mb-3">{filters?.genres?.length ? `This movie matches the requested genre: ${filters.genres.join(", ")}.` : movie.reason}</p>
         <p className="text-sm text-gray-300 mb-6">{trace?.mode === "dense_only"
           ? "Dense-only compares the query with movie embeddings. It does not use MiniLM’s extracted requirements."
+          : trace?.mode === "static_hybrid"
+            ? "Static hybrid uses fixed retrieval rules. MiniLM’s extracted requirements are not applied in this mode."
           : diagnostics?.llm_fallback?.status === "succeeded"
             ? "MiniLM identified the request. The LLM fallback resolved details the small model could not extract, and those details were used in search."
             : "The app used the query-understanding model and its extracted requirements to guide search."}</p>
